@@ -6,9 +6,9 @@ dynamically detects and handles data skew during query execution.
 
 **Algorithm Details:**
 - **Baseline:** Standard parallel hash join using hash-based partitioning
-- **Adaptive:** Runtime skew detection via sampling, with hot keys replicated to all workers for load balancing
+- **Adaptive:** Runtime skew detection via sampling, with hot keys distributed round-robin across workers for load balancing
 - **Skew Detection:** Uses 1% random sampling to identify keys appearing >15% of the time
-- **Load Balancing:** Hot keys are broadcast to all workers, normal keys use hash partitioning
+- **Load Balancing:** Hot keys are distributed round-robin across workers, normal keys use hash partitioning. Round-robin state ensures the same key goes to the same worker in both relations for join correctness.
 
 ## Team Members
 - **Sabal**: Adaptive skew-handling implementation, result analysis
