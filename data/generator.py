@@ -26,9 +26,14 @@ class DataGenerator:
                       num_attributes=3):
         """
         Generate relation with Zipf-distributed keys
-        zipf_param: skew parameter (higher = more skewed)
+        zipf_param: skew parameter (higher = more skewed, must be > 1)
         """
-        # Generate Zipf distribution
+        # scipy zipf requires parameter > 1
+        # For param <= 1, use uniform distribution (no skew)
+        if zipf_param <= 1.0:
+            return self.generate_uniform(num_tuples, key_range, num_attributes)
+        
+        # Generate Zipf distribution using scipy (requires a > 1)
         keys = zipf.rvs(zipf_param, size=num_tuples)
         # Map to key range
         keys = keys % key_range
@@ -43,7 +48,7 @@ class DataGenerator:
     
     def get_skew_statistics(self, relation):
         """Compute statistics about key distribution"""
-        keys = [t for t in relation]
+        keys = [t[0] for t in relation]  # Extract join key (first column)
         unique_keys = len(set(keys))
         
         # Find most frequent key
@@ -55,5 +60,5 @@ class DataGenerator:
             'total_tuples': len(relation),
             'unique_keys': unique_keys,
             'top_10_keys': most_common,
-            'max_frequency': most_common if most_common else 0
+            'max_frequency': most_common[0][1] if most_common else 0
         }

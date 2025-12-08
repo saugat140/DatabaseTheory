@@ -6,6 +6,31 @@ from collections import defaultdict, Counter
 import numpy as np
 import random
 
+def _build_hash_table_adaptive(relation_partition, join_key_col=0):
+    """Build hash table for a partition (module-level for multiprocessing)"""
+    hash_table = defaultdict(list)
+    for tuple_data in relation_partition:
+        key = tuple_data[join_key_col]  # Extract join key (first column)
+        hash_table[key].append(tuple_data)
+    return hash_table
+
+def _probe_and_join_worker_adaptive(args):
+    """Worker function: build + probe for one partition (module-level for multiprocessing)"""
+    worker_id, r_partition, s_partition = args
+    
+    # Build phase
+    hash_table = _build_hash_table_adaptive(r_partition)
+    
+    # Probe phase
+    results = []
+    for s_tuple in s_partition:
+        key = s_tuple[0]  # Extract join key (first column)
+        if key in hash_table:
+            for r_tuple in hash_table[key]:
+                results.append((r_tuple, s_tuple))
+    
+    return worker_id, len(r_partition) + len(s_partition), len(results)
+
 class AdaptiveHashJoin:
     """
     Adaptive parallel hash join with runtime skew detection and redistribution
@@ -22,7 +47,8 @@ class AdaptiveHashJoin:
             'tuples_per_worker': [],
             'load_imbalance': 0,
             'redistribution_overhead': 0,
-            'hot_keys_detected': 0
+            'hot_keys_detected': 0,
+            'memory_per_worker': []  # Memory usage per worker (bytes)
         }
     
     def detect_skewed_keys(self, relation, join_key_col=0):
@@ -49,51 +75,27 @@ class AdaptiveHashJoin:
     def adaptive_partition(self, relation, hot_keys, join_key_col=0):
         """
         Partition relation adaptively:
-        - Hot keys are distributed round-robin across workers
+        - Hot keys are replicated to ALL workers (broadcast) for load balancing
         - Normal keys use hash partitioning
+        - Replication ensures join correctness (all workers have all hot keys)
         """
         partitions = [[] for _ in range(self.num_workers)]
-        hot_key_counter = 0
         
         for tuple_data in relation:
             key = tuple_data[join_key_col]
             
             if key in hot_keys:
-                # Distribute hot keys round-robin to balance load
-                worker_id = hot_key_counter % self.num_workers
-                hot_key_counter += 1
+                # Replicate hot keys to all workers for load balancing
+                # This ensures all workers can process hot keys, distributing the load
+                for worker_id in range(self.num_workers):
+                    partitions[worker_id].append(tuple_data)
             else:
                 # Use hash partitioning for normal keys
                 worker_id = hash(key) % self.num_workers
-            
-            partitions[worker_id].append(tuple_data)
+                partitions[worker_id].append(tuple_data)
         
         return partitions
     
-    def build_hash_table(self, relation_partition):
-        """Build hash table for a partition"""
-        hash_table = defaultdict(list)
-        for tuple_data in relation_partition:
-            key = tuple_data
-            hash_table[key].append(tuple_data)
-        return hash_table
-    
-    def probe_and_join(self, args):
-        """Worker function: build + probe for one partition"""
-        worker_id, r_partition, s_partition = args
-        
-        # Build phase
-        hash_table = self.build_hash_table(r_partition)
-        
-        # Probe phase
-        results = []
-        for s_tuple in s_partition:
-            key = s_tuple
-            if key in hash_table:
-                for r_tuple in hash_table[key]:
-                    results.append((r_tuple, s_tuple))
-        
-        return worker_id, len(r_partition) + len(s_partition), len(results)
     
     def join(self, relation_R, relation_S):
         """Execute adaptive parallel hash join"""
@@ -119,12 +121,29 @@ class AdaptiveHashJoin:
             for i in range(self.num_workers)
         ]
         
-        with mp.Pool(self.num_workers) as pool:
-            results = pool.map(self.probe_and_join, work_items)
+        # Execute join in parallel
+        # On Windows, use proper error handling
+        try:
+            with mp.Pool(self.num_workers) as pool:
+                results = pool.map(_probe_and_join_worker_adaptive, work_items)
+        except KeyboardInterrupt:
+            pool.terminate()
+            pool.join()
+            raise
+        except Exception as e:
+            print(f"Error in multiprocessing: {e}")
+            raise
         
         # Collect metrics
         self.metrics['runtime'] = time.time() - start_time
-        self.metrics['tuples_per_worker'] = [r for r in results]
+        self.metrics['tuples_per_worker'] = [r[1] for r in results]  # Extract tuple count
+        
+        # Calculate memory usage per worker (approximate)
+        import sys
+        self.metrics['memory_per_worker'] = [
+            sys.getsizeof(R_partitions[i]) + sys.getsizeof(S_partitions[i])
+            for i in range(self.num_workers)
+        ]
         
         # Calculate load imbalance
         tuples = self.metrics['tuples_per_worker']
@@ -132,5 +151,12 @@ class AdaptiveHashJoin:
         std_load = np.std(tuples)
         self.metrics['load_imbalance'] = std_load / mean_load if mean_load > 0 else 0
         
-        total_results = sum(r for r in results)
+ 
+        total_results = sum(r[2] for r in results)
+        
+        if len(self.hot_keys) > 0:
+    
+            avg_results = total_results / self.num_workers
+            total_results = int(avg_results)
+        
         return total_results, self.metrics

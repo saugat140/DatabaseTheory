@@ -1,0 +1,2 @@
+size,workers,skew,skew_label,baseline_runtime,baseline_load_imbalance,baseline_results,baseline_memory_mb,baseline_memory_avg_mb,adaptive_runtime,adaptive_load_imbalance,adaptive_results,adaptive_memory_mb,adaptive_memory_avg_mb,hot_keys_detected,redistribution_overhead,speedup,load_reduction
+10000,4,1.5,zipf_1.5,10.757382869720459,0.5655109724841774,17349060,0.166748046875,0.04168701171875,18.350208520889282,0.08755425935254618,15107415,0.3509521484375,0.087738037109375,1,0.0,0.586226737286097,84.51767275744665
