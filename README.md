@@ -99,8 +99,6 @@ The CSV output includes the following columns:
 - `speedup`: Speedup factor (baseline/adaptive)
 - `load_reduction`: Load imbalance reduction percentage
 
-**Note:** When hot keys are detected, the adaptive algorithm replicates them to all workers for load balancing. Result counting uses an approximation to avoid duplicate counting. For exact counts, verify against baseline results.
-
 ## Project Structure
 
 ```

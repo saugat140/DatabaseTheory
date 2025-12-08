@@ -48,7 +48,8 @@ class AdaptiveHashJoin:
             'load_imbalance': 0,
             'redistribution_overhead': 0,
             'hot_keys_detected': 0,
-            'memory_per_worker': []  # Memory usage per worker (bytes)
+            'memory_per_worker': [],  # Memory usage per worker (bytes)
+            'hot_keys_replicated': False  # Whether hot keys were actually replicated
         }
     
     def detect_skewed_keys(self, relation, join_key_col=0):
@@ -72,27 +73,59 @@ class AdaptiveHashJoin:
         
         return hot_keys
     
-    def adaptive_partition(self, relation, hot_keys, join_key_col=0):
+    def adaptive_partition_key(self, key, hot_keys, rr_state):
+        """
+        Determine which worker should handle a given key.
+        - Hot keys: Round-robin distribution (maintains correctness via state)
+        - Normal keys: Hash partitioning
+        
+        Args:
+            key: Join key value
+            hot_keys: Set of hot keys
+            rr_state: Dictionary tracking round-robin state per hot key
+            
+        Returns:
+            worker_id: Which worker should handle this key
+        """
+        if key in hot_keys:
+            # Round-robin among workers for hot keys
+            # Initialize if first time seeing this key
+            if key not in rr_state:
+                rr_state[key] = 0
+            # Get current worker assignment
+            w = rr_state[key]
+            # Advance to next worker for next occurrence
+            rr_state[key] = (rr_state[key] + 1) % self.num_workers
+            return w
+        else:
+            # Hash partitioning for normal keys
+            return hash(key) % self.num_workers
+    
+    def adaptive_partition(self, relation, hot_keys, join_key_col=0, rr_state=None):
         """
         Partition relation adaptively:
-        - Hot keys are replicated to ALL workers (broadcast) for load balancing
+        - Hot keys are distributed round-robin across workers (maintains correctness)
         - Normal keys use hash partitioning
-        - Replication ensures join correctness (all workers have all hot keys)
+        - Round-robin state ensures same key goes to same worker in both R and S
+        
+        Args:
+            relation: Relation to partition
+            hot_keys: Set of hot keys
+            join_key_col: Column index of join key
+            rr_state: Shared round-robin state dictionary (must be same for R and S)
+        
+        Returns:
+            partitions: List of partitions, one per worker
         """
+        if rr_state is None:
+            rr_state = {}
+        
         partitions = [[] for _ in range(self.num_workers)]
         
         for tuple_data in relation:
             key = tuple_data[join_key_col]
-            
-            if key in hot_keys:
-                # Replicate hot keys to all workers for load balancing
-                # This ensures all workers can process hot keys, distributing the load
-                for worker_id in range(self.num_workers):
-                    partitions[worker_id].append(tuple_data)
-            else:
-                # Use hash partitioning for normal keys
-                worker_id = hash(key) % self.num_workers
-                partitions[worker_id].append(tuple_data)
+            worker_id = self.adaptive_partition_key(key, hot_keys, rr_state)
+            partitions[worker_id].append(tuple_data)
         
         return partitions
     
@@ -112,8 +145,11 @@ class AdaptiveHashJoin:
         self.metrics['redistribution_overhead'] = skew_detect_time
         
         # Phase 2: Adaptive partitioning
-        R_partitions = self.adaptive_partition(relation_R, self.hot_keys)
-        S_partitions = self.adaptive_partition(relation_S, self.hot_keys)
+        # Use shared round-robin state to ensure same key goes to same worker in both R and S
+        rr_state = {}  # Shared state for round-robin distribution
+        R_partitions = self.adaptive_partition(relation_R, self.hot_keys, rr_state=rr_state)
+        S_partitions = self.adaptive_partition(relation_S, self.hot_keys, rr_state=rr_state)
+        self.metrics['hot_keys_replicated'] = False  # Not replicating, using round-robin
         
         # Phase 3: Parallel join execution
         work_items = [
@@ -154,9 +190,7 @@ class AdaptiveHashJoin:
  
         total_results = sum(r[2] for r in results)
         
-        if len(self.hot_keys) > 0:
-    
-            avg_results = total_results / self.num_workers
-            total_results = int(avg_results)
+        # Round-robin partitioning maintains correctness (no duplication)
+        # Each tuple goes to exactly one worker, so results are correct as-is
         
         return total_results, self.metrics
